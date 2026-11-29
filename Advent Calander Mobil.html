@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#06030b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Piksel Kalp Kutu</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #05030a; overflow: hidden; overscroll-behavior: none; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #ffc2d6;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+    background: radial-gradient(ellipse at 50% 40%, #1a0a22 0%, #05030a 70%);
+  }
+  #screen {
+    display: block; height: auto; aspect-ratio: 672 / 840;
+    width: min(100vw, calc((100vh - 72px) * 0.8), 760px);
+    width: min(100vw, calc((100dvh - 72px) * 0.8), 760px);
+    background: #000; touch-action: none; cursor: pointer;
+  }
+  #bar { height: 48px; display: flex; align-items: center; justify-content: center; }
+  #hint { font-size: 15px; letter-spacing: .02em; opacity: .9; }
+  #back {
+    display: none; padding: 10px 26px; border-radius: 999px; font-size: 16px; cursor: pointer;
+    border: 1px solid #3b6eff; background: #0b1740; color: #dbe6ff; font-family: inherit;
+  }
+  #back:active { background: #17297a; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="672" height="840" aria-label="Piksel kalp kutu"></canvas>
+<div id="bar"><span id="hint">Kalp kutuya dokun ♥</span><button id="back" type="button">‹ Geri</button></div>
+<noscript>Bu sayfa JavaScript gerektirir.</noscript>
+<script>
+(() => {
+'use strict';
+/* PIKSEL KALP KUTU - tarayici surumu (masaustu py dosyasinin mobil uyumlu portu)
+   Dokun = ac / sec     Geri dugmesi, ESC veya sag tik = geri */
+
+// ---------------------------------------------------------------- sabitler
+const W = 240, H = 210, S = 4, CWID = 6, CHEI = 8;
+const COLS = (W * S) / CWID, ROWS = (H * S) / CHEI;          // 160 x 105 ASCII hucre
+const VX0 = 36, VW = 168, VPX = VW * S;                       // gorunen kesit (mobilde dikey)
+const SX0 = 24, SX1 = 136, SY0 = 2, SY1 = 101;                // taranan ASCII hucreleri
+
+const mk = (w, h) => { const k = document.createElement('canvas'); k.width = w; k.height = h; return k; };
+const cv = mk(W, H), c = cv.getContext('2d', { willReadFrequently: true });   // ASCII'ye donusen katman
+const ovc = mk(W, H), ov = ovc.getContext('2d');                               // keskin katman
+const smc = mk(COLS, ROWS), sm = smc.getContext('2d', { willReadFrequently: true });
+sm.imageSmoothingEnabled = true; sm.imageSmoothingQuality = 'high';
+const ascc = mk(VPX, H * S), actx = ascc.getContext('2d');
+const img = actx.createImageData(VPX, H * S), buf32 = new Uint32Array(img.data.buffer);
+const disp = document.getElementById('screen'), dctx = disp.getContext('2d');
+const hintEl = document.getElementById('hint'), backEl = document.getElementById('back');
+
+// ---------------------------------------------------------------- yardimcilar
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const lerpCol = (a, b, t) => [lerp(a[0], b[0], t) | 0, lerp(a[1], b[1], t) | 0, lerp(a[2], b[2], t) | 0];
+const shade = (col, f) => [Math.max(0, Math.min(255, (col[0] * f) | 0)), Math.max(0, Math.min(255, (col[1] * f) | 0)), Math.max(0, Math.min(255, (col[2] * f) | 0))];
+const easeOutCubic = p => 1 - Math.pow(1 - p, 3);
+const easeInOut = p => p * p * (3 - 2 * p);
+const fmod = (a, n) => ((a % n) + n) % n;
+function hue(h, s = 0.65, v = 1.0) {
+  h = fmod(h, 1);
+  const i = Math.floor(h * 6), f = h * 6 - i, p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  let r, g, b;
+  switch (i % 6) {
+    case 0: r = v; g = t; b = p; break; case 1: r = q; g = v; b = p; break;
+    case 2: r = p; g = v; b = t; break; case 3: r = p; g = q; b = v; break;
+    case 4: r = t; g = p; b = v; break; default: r = v; g = p; b = q;
+  }
+  return [(r * 255) | 0, (g * 255) | 0, (b * 255) | 0];
+}
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rand = (a, b) => a + Math.random() * (b - a);
+const choice = arr => arr[(Math.random() * arr.length) | 0];
+
+const _cc = new Map();
+function rgb(col) {
+  const k = (col[0] << 16) | (col[1] << 8) | col[2];
+  let s = _cc.get(k);
+  if (s === undefined) { s = 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')'; _cc.set(k, s); }
+  return s;
+}
+const R = (g, col, x, y, w, h) => { g.fillStyle = rgb(col); g.fillRect(x | 0, y | 0, w, h); };
+function PC(g, col, cx, cy, r, w = 0) {                      // piksel daire (dolu ya da halka)
+  g.fillStyle = rgb(col);
+  const ri = Math.ceil(r);
+  for (let y = -ri; y <= ri; y++) for (let x = -ri; x <= ri; x++) {
+    const d = Math.hypot(x, y);
+    if (d <= r + 0.01 && (w === 0 || d > r - w)) g.fillRect(cx + x, cy + y, 1, 1);
+  }
+}
+function E(g, col, x, y, w, h, lw = 0) {                     // elips
+  g.beginPath();
+  if (lw) { g.ellipse(x + w / 2, y + h / 2, Math.max(0.5, w / 2 - lw / 2), Math.max(0.5, h / 2 - lw / 2), 0, 0, 6.2832); g.strokeStyle = rgb(col); g.lineWidth = lw; g.stroke(); }
+  else { g.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 6.2832); g.fillStyle = rgb(col); g.fill(); }
+}
+function P(g, col, pts, lw = 0) {                            // cokgen
+  g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath();
+  if (lw) { g.strokeStyle = rgb(col); g.lineWidth = lw; g.lineJoin = 'miter'; g.stroke(); } else { g.fillStyle = rgb(col); g.fill(); }
+}
+function crisp(canvas) {                                      // kenar yumusatmayi at: tam piksel
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  const id = g.getImageData(0, 0, canvas.width, canvas.height), d = id.data;
+  for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= 128 ? 255 : 0;
+  g.putImageData(id, 0, 0);
+  return canvas;
+}
+
+// ---------------------------------------------------------------- piksel kalp sekli
+const DIGITS = { 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'], 3: ['111', '001', '111', '001', '111'] };
+const HEART_YOFF = 0.12;
+const HPTS = [];
+(function () { const n = 240; for (let i = 0; i < n; i++) { const t = 2 * Math.PI * i / n; const x = 16 * Math.pow(Math.sin(t), 3); const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t); HPTS.push([x / 16 * 1.14, -1 + (y + 17) / 29 * 2.25]); } })();
+const VMIN = -1.03, VMAX = 1.28, NV = 1400, DV = (VMAX - VMIN) / NV;
+const HROWS = [];
+(function () {
+  const n = HPTS.length;
+  for (let k = 0; k < NV; k++) {
+    const v = VMIN + (k + 0.5) * DV, xs = [];
+    for (let i = 0; i < n; i++) {
+      const [u1, v1] = HPTS[i], [u2, v2] = HPTS[(i + 1) % n];
+      if ((v1 <= v && v < v2) || (v2 <= v && v < v1)) xs.push(u1 + (v - v1) / (v2 - v1) * (u2 - u1));
+    }
+    xs.sort((a, b) => a - b); HROWS.push(xs);
+  }
+})();
+function heartInside(u, v) {
+  if (v < VMIN || v >= VMAX) return false;
+  const xs = HROWS[Math.floor((v - VMIN) / DV)]; let cnt = 0;
+  for (let i = 0; i < xs.length; i++) { if (xs[i] < u) cnt++; else break; }
+  return cnt % 2 === 1;
+}
+function hcells(cx, cy, s, cell = 2) {
+  const out = [], r = Math.floor(s * 1.4), x0 = Math.floor((cx - r) / cell) * cell, y0 = Math.floor((cy - r) / cell) * cell;
+  for (let py = y0; py <= cy + r; py += cell) for (let px = x0; px <= cx + r; px += cell) {
+    const u = (px + cell / 2 - cx) / s, v = -(py + cell / 2 - cy) / s + HEART_YOFF;
+    if (heartInside(u, v)) out.push([px, py, u, v]);
+  }
+  return out;
+}
+const key = (x, y) => x * 512 + y;
+function isBorder(set, px, py, cell = 2) {
+  return !set.has(key(px + cell, py)) || !set.has(key(px - cell, py)) || !set.has(key(px, py + cell)) || !set.has(key(px, py - cell));
+}
+const MINI = ['01010', '11111', '11111', '01110', '00100'];
+function M(g, x, y, col, sc = 1) {
+  g.fillStyle = rgb(col);
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) if (MINI[j][i] === '1') g.fillRect((x | 0) + i * sc, (y | 0) + j * sc, sc, sc);
+}
+function sparkle(x, y, size, col = [255, 255, 255]) {
+  x |= 0; y |= 0; R(ov, col, x, y, 1, 1);
+  for (let k = 1; k <= size; k++) {
+    const cc = lerpCol(col, [200, 220, 255], k / (size + 1));
+    R(ov, cc, x + k, y, 1, 1); R(ov, cc, x - k, y, 1, 1); R(ov, cc, x, y + k, 1, 1); R(ov, cc, x, y - k, 1, 1);
+  }
+}
+function sampleCells(canvas, step = 2) {
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data, out = [];
+  for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) { const i = (y * W + x) * 4; if (d[i + 3] > 0) out.push([x, y, [d[i], d[i + 1], d[i + 2]]]); }
+  return out;
+}
+
+// ---------------------------------------------------------------- durum
+let mode = 'box', modeT = 0, sceneId = null, sceneT = 0, trans = null, fade = 0, T = 0;
+const opened = new Set();
+let mp = [-99, -99];
+const FR_OUT = { x: 52, y: 12, w: 136, h: 128 }, FR_CY = 12 + 64, FR_IN = { x: 60, y: 19, w: 120, h: 114 };
+const RIBBON = [255, 215, 90], GOLD1 = [255, 228, 120], GOLD2 = [232, 175, 50], CREAM = [255, 236, 190];
+
+// ---------------------------------------------------------------- arka plan
+const rs = mulberry(7);
+const stars = Array.from({ length: 55 }, () => [Math.floor(rs() * W), Math.floor(rs() * H), rs() * 6.28]);
+const PASTELS = [[255, 150, 190], [255, 200, 220], [190, 170, 255], [255, 220, 150], [160, 220, 255]];
+const fhearts = []; let fhTimer = 0;
+function drawGlow(cx, cy, r, col, pulse = 1) {
+  for (let rr = r; rr > 0; rr -= 5) {
+    const k = Math.pow(1 - rr / r, 2.2);
+    c.fillStyle = rgb(shade(col, (0.07 + 0.36 * k) * pulse)); c.beginPath(); c.arc(cx, cy, rr, 0, 6.2832); c.fill();
+  }
+}
+function drawBackground(t, dt) {
+  fhTimer += dt;
+  if (fhTimer > 0.8 && fhearts.length < 12) { fhTimer = 0; fhearts.push([rand(6, W - 12), H + 4, rand(9, 20), rand(0, 6.28), 0, choice(PASTELS)]); }
+  for (let i = fhearts.length - 1; i >= 0; i--) {
+    const h = fhearts[i]; h[1] -= h[2] * dt; h[4] += dt;
+    if (h[1] < -8) { fhearts.splice(i, 1); continue; }
+    const a = clamp01(Math.min(h[4] * 1.2, h[1] / 40));
+    if (mode === 'scene' && h[0] >= FR_OUT.x - 5 && h[0] < FR_OUT.x + FR_OUT.w + 5 && h[1] >= FR_OUT.y - 5 && h[1] < FR_OUT.y + FR_OUT.h + 5) continue;
+    M(ov, h[0] + Math.sin(h[4] * 2 + h[3]) * 5, h[1], shade(h[5], 0.3 + 0.7 * a), 1);
+  }
+  for (const [x, y, ph] of stars) {
+    const v = (Math.sin(t * 2 + ph) + 1) / 2;
+    if (v > 0.35) {
+      const cc = (110 + 145 * v) | 0, col = [cc, cc, Math.min(255, cc + 20)];
+      R(ov, col, x, y, 1, 1);
+      if (v > 0.93) { R(ov, [cc, cc, cc], x - 1, y, 3, 1); R(ov, [cc, cc, cc], x, y - 1, 1, 3); }
+    }
+  }
+}
+const particles = [];
+function burst(x, y, n, speed, up, cols) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, 6.283), v = rand(speed * 0.3, speed);
+    particles.push([x, y, Math.cos(a) * v, Math.sin(a) * v - up, rand(0.6, 1.3), cols ? choice(cols) : hue(Math.random(), 0.7)]);
+  }
+}
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i]; p[0] += p[2] * dt; p[1] += p[3] * dt; p[3] += 80 * dt; p[4] -= dt;
+    if (p[4] <= 0) { particles.splice(i, 1); continue; }
+    const sz = p[4] > 0.45 ? 2 : 1; R(c, p[5], p[0], p[1], sz, sz);
+  }
+}
+
+// ---------------------------------------------------------------- KALP KUTU
+const BX = 120, BY = 106, BS = 54;
+const boxCells = hcells(BX, BY, BS), boxSet = new Set(boxCells.map(q => key(q[0], q[1])));
+function lidColor(px, py, u, v, border, ring) {
+  if (border) {
+    if ((Math.floor(px / 2) + Math.floor(py / 2)) % 7 === 0) return hue(px * 0.011 + py * 0.017, 0.5, 1.0);
+    return fmod(px + py, 8) < 4 ? GOLD1 : GOLD2;
+  }
+  if (ring) return fmod(px + py, 8) < 4 ? [255, 190, 110] : [225, 140, 70];
+  if (Math.abs(u) < 0.045) return Math.floor(py / 2) % 2 === 0 ? CREAM : [205, 170, 120];
+  const t = clamp01((1.1 - v) / 2.2);
+  let col = lerpCol([240, 55, 65], [170, 15, 40], t);
+  if (Math.pow((u + 0.55) / 0.2, 2) + Math.pow((v - 0.72) / 0.28, 2) < 1) col = shade(col, 1.2);
+  if (Math.floor(py / 2) % 2) col = shade(col, 0.86);
+  const gx = Math.floor(px / 2) % 9, gy = Math.floor(py / 2) % 9;
+  if (Math.abs(gx - 4) + Math.abs(gy - 4) <= 1) col = [255, 225, 130];
+  else if (gx === 0 && gy === 0) col = [255, 200, 210];
+  return col;
+}
+const lidL = [], lidR = [];
+for (const [px, py, u, v] of boxCells) {
+  const bd = isBorder(boxSet, px, py), rg = !bd && isBorder(boxSet, px, py, 4);
+  (px < BX ? lidL : lidR).push([px, py, lidColor(px, py, u, v, bd, rg)]);
+}
+const HINGE_L = Math.min(...lidL.map(q => q[0])), HINGE_R = Math.max(...lidR.map(q => q[0])) + 2;
+const innerCells = hcells(BX, BY, BS * 0.88), innerSet = new Set(innerCells.map(q => key(q[0], q[1])));
+function drawBoxBack() {
+  for (const [px, py] of boxCells) R(c, fmod(px + py, 8) < 4 ? GOLD2 : [190, 135, 40], px, py, 2, 2);
+  for (const [px, py, , v] of innerCells) {
+    let col = lerpCol([95, 15, 30], [45, 6, 20], clamp01((1.1 - v) / 2.2));
+    if (isBorder(innerSet, px, py)) col = [35, 4, 16];
+    R(c, col, px, py, 2, 2);
+  }
+}
+function drawLids(f) {
+  const k = 0.55 + 0.45 * f;
+  for (const [cells, h] of [[lidL, HINGE_L], [lidR, HINGE_R]]) for (const [px, py, col] of cells) {
+    const x1 = h + (px - h) * f, x2 = h + (px + 2 - h) * f, xi = Math.floor(Math.min(x1, x2));
+    R(c, shade(col, k), xi, py, Math.max(1, Math.floor(Math.max(x1, x2) + 0.999) - xi), 2);
+  }
+}
+function drawBow() {
+  for (const sx of [-1, 1]) {
+    const x = BX + (sx > 0 ? 2 : -28), y = BY - 5;
+    E(c, CREAM, x, y, 26, 13); E(c, [205, 165, 110], x, y, 26, 13, 2); E(c, [255, 255, 255], x + 5, y + 3, 8, 3);
+  }
+  for (const sx of [-1, 1]) { R(c, CREAM, BX + sx * 4 - 2, BY + 6, 4, 12); R(c, [205, 165, 110], BX + sx * 4 - 2, BY + 16, 4, 2); }
+  PC(c, [255, 70, 110], BX, BY + 2, 5); PC(c, [255, 235, 245], BX - 1, BY + 1, 2);
+}
+
+// ---- parcalar (icerideki 3 kutu, birlesince kalp)
+const PCX = 120, PCY = 109, PS = 45;
+const pc = hcells(PCX, PCY, PS), REG = new Map();
+for (const [px, py, u, v] of pc) REG.set(key(px, py), v < 0.2 ? 2 : (u < 0 ? 0 : 1));
+const PIECE_COL = [[60, 135, 255], [150, 105, 255], [55, 200, 120]];
+const NB = [[2, 0], [-2, 0], [0, 2], [0, -2]];
+const pieceSurf = [], pieceHover = [], pieceDone = [], pieceMask = [], LABEL_POS = [];
+function tweak(canvas, add) {
+  const out = mk(W, H), g = out.getContext('2d'), id = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H), d = id.data;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3]) for (let j = 0; j < 3; j++) d[i + j] = Math.max(0, Math.min(255, d[i + j] + add));
+  g.putImageData(id, 0, 0); return out;
+}
+for (let i = 0; i < 3; i++) {
+  const srf = mk(W, H), g = srf.getContext('2d', { willReadFrequently: true });
+  const mine = pc.filter(q => REG.get(key(q[0], q[1])) === i);
+  const edgeAt = (px, py) => NB.some(([dx, dy]) => REG.get(key(px + dx, py + dy)) !== i);
+  const EDGE = new Set(mine.filter(q => edgeAt(q[0], q[1])).map(q => key(q[0], q[1])));
+  const mcx = mine.reduce((a, q) => a + q[0], 0) / mine.length, mcy = mine.reduce((a, q) => a + q[1], 0) / mine.length;
+  for (const [px, py, u, v] of mine) {
+    const base = PIECE_COL[i]; let col;
+    if (EDGE.has(key(px, py))) col = shade(base, 0.4);
+    else {
+      col = shade(base, 1.2 - 0.45 * clamp01((1.1 - v) / 2.2));
+      if (Math.floor(py / 2) % 2) col = shade(col, 0.85);
+      const gx = Math.floor(px / 2), gy = Math.floor(py / 2);
+      if (i === 0 && gx % 6 === 3 && gy % 6 === 3) col = [235, 245, 255];
+      else if (i === 1 && (gx + gy) % 8 < 2) col = shade(base, 1.35);
+      else if (i === 2 && Math.abs(gx % 6 - 3) + Math.abs(gy % 6 - 3) <= 1) col = [255, 245, 170];
+      if (NB.some(([dx, dy]) => EDGE.has(key(px + dx, py + dy)))) col = fmod(px + py, 8) < 4 ? [255, 220, 120] : [230, 170, 60];
+      if (REG.get(key(px, py - 2)) === i && REG.get(key(px, py - 4)) !== i) col = shade(base, 1.4);
+      if (Math.abs(px + 1 - mcx) <= 2 || Math.abs(py + 1 - mcy) <= 2) col = shade(RIBBON, fmod(px + py, 16) ? 1.0 : 0.85);
+    }
+    R(g, col, px, py, 2, 2);
+  }
+  const bx = Math.floor(mcx) - 1, by = Math.floor(mcy) - 1;
+  for (const lx of [bx - 12, bx + 1]) { E(g, RIBBON, lx, by - 9, 12, 8); E(g, shade(RIBBON, 0.6), lx, by - 9, 12, 8, 1); R(g, [255, 255, 235], lx + 3, by - 7, 3, 1); }
+  PC(g, [255, 90, 130], bx + 1, by - 4, 3); PC(g, [255, 235, 245], bx, by - 5, 1);
+  crisp(srf);
+  LABEL_POS.push([Math.floor(mcx), Math.floor(mcy) - 5]);
+  pieceSurf.push(srf); pieceHover.push(tweak(srf, 50)); pieceDone.push(tweak(srf, -60));
+  const d = g.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
+  for (let k = 0; k < W * H; k++) m[k] = d[k * 4 + 3] ? 1 : 0;
+  pieceMask.push(m);
+}
+// minik altin muhur + rakam: fiyonk dugumunun yerine oturur
+function drawSeal(g, cx, cy, digit, base, hover, done) {
+  const rim = hover ? [255, 255, 240] : shade(base, 0.55), gold = done ? [170, 138, 84] : [255, 214, 112];
+  PC(g, rim, cx, cy, 5); PC(g, gold, cx, cy, 4);
+  R(g, shade(gold, 1.18), cx - 3, cy - 2, 1, 2);
+  const rows = DIGITS[digit], col = shade(base, 0.32);
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 3; i++) if (rows[j][i] === '1') R(g, col, cx - 1 + i, cy - 2 + j, 1, 1);
+}
+
+// ---------------------------------------------------------------- EKRAN (mavi cerceve) ve kaide
+function drawPedestal(col) {
+  const top = 148, hgt = 44, cx = 120;
+  for (let j = 0; j < hgt; j += 2) {
+    const y = top + j, hw = Math.floor(20 + 36 * Math.sin(Math.min(1, j / hgt) * Math.PI / 2));
+    for (let x = cx - hw; x < cx + hw; x += 2) {
+      let cc = shade(col, 1.15 - 0.5 * j / hgt);
+      const gx = Math.floor(x / 2), gy = Math.floor(j / 2);
+      if (fmod(gx + gy, 6) === 0 || fmod(gx - gy, 6) === 0) cc = shade(cc, 1.3);
+      if (fmod(gx, 6) === 3 && fmod(gy, 6) === 0) cc = [255, 235, 170];
+      if (j >= hgt - 4) cc = fmod(x + j, 8) < 4 ? GOLD1 : GOLD2;
+      if (Math.abs(x + 1 - cx) <= 2) cc = shade(RIBBON, Math.floor(j / 2) % 2 ? 1.0 : 0.85);
+      R(c, cc, x, y, 2, 2);
+    }
+  }
+  for (const sx of [-1, 1]) {
+    const x = cx + (sx > 0 ? 1 : -19), y = top - 8;
+    E(c, RIBBON, x, y, 18, 10); E(c, shade(RIBBON, 0.6), x, y, 18, 10, 1); R(c, [255, 255, 235], x + 4, y + 3, 4, 1);
+  }
+  PC(c, [255, 90, 130], cx, top - 3, 3); PC(c, [255, 235, 245], cx - 1, top - 4, 1);
+}
+function frameOpenHeight(t) { return Math.floor(FR_OUT.h * easeOutCubic(clamp01(t / 0.5))); }
+function drawFrameBg(t) {
+  const h = frameOpenHeight(t), r = { x: FR_OUT.x, y: FR_CY - (h >> 1), w: FR_OUT.w, h };
+  R(c, [3, 3, 12], r.x, r.y, r.w, r.h); return r;
+}
+function drawFrameBorder(r) {
+  if (r.h < 8) return;
+  const strokeRect = (col, x, y, w, h, lw) => { ov.strokeStyle = rgb(col); ov.lineWidth = lw; ov.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw); };
+  strokeRect([20, 70, 200], r.x - 2, r.y - 2, r.w + 4, r.h + 4, 1);
+  strokeRect([35, 110, 255], r.x, r.y, r.w, r.h, 3);
+  strokeRect([215, 228, 255], r.x + 4, r.y + 4, r.w - 8, r.h - 8, 1);
+  for (const [sx, sy] of [[r.x, r.y], [r.x + r.w - 1, r.y], [r.x, r.y + r.h - 1], [r.x + r.w - 1, r.y + r.h - 1]]) {
+    const pts = [[sx, sy - 5], [sx + 5, sy], [sx, sy + 5], [sx - 5, sy]];
+    P(ov, GOLD1, pts); P(ov, GOLD2, pts, 1); R(ov, [255, 255, 255], sx - 1, sy - 1, 2, 2);
+  }
+  M(ov, r.x + (r.w >> 1) - 2, r.y - 7, [255, 120, 160], 1);
+  const right = r.x + r.w, bottom = r.y + r.h, pts = [];
+  for (let x = r.x + 8; x < right - 6; x += 8) pts.push([x, r.y]);
+  for (let y = r.y + 8; y < bottom - 6; y += 8) pts.push([right - 3, y]);
+  for (let x = right - 8; x > r.x + 6; x -= 8) pts.push([x, bottom - 3]);
+  for (let y = bottom - 8; y > r.y + 6; y -= 8) pts.push([r.x, y]);
+  pts.forEach(([x, y], n) => { const on = fmod(n - Math.floor(T * 12), 4) === 0; R(ov, on ? hue(T * 0.6 + n * 0.07, 0.35, 1.0) : [120, 170, 255], x, y, 2, 2); });
+}
+
+// ---------------------------------------------------------------- SAHNE 1: kalp (yazi ayri, keskin katmanda)
+const WH_CX = 120, WH_CY = 76, WH_S = 49, HC = 8;
+const HM_IN = [[235, 40, 55], [215, 28, 62], [245, 70, 70], [200, 24, 58], [250, 95, 85]];
+const HM_EDGE = [[255, 140, 165], [255, 105, 140], [255, 175, 195]];
+const hr = mulberry(21), HEART_CELLS = [];
+for (const [px, py, u, v] of hcells(WH_CX, WH_CY, WH_S, HC)) HEART_CELLS.push({ x: px, y: py, delay: 0.15 + Math.hypot(u, v) * 0.38 + hr() * 0.22, pick: hr() });
+const hset = new Set(HEART_CELLS.map(q => key(q.x, q.y)));
+for (const q of HEART_CELLS) { q.edge = isBorder(hset, q.x, q.y, HC); const arr = q.edge ? HM_EDGE : HM_IN; q.base = arr[Math.floor(q.pick * arr.length) % arr.length]; }
+const HEART_OUTLINE = [];
+for (let i = 0; i < 220; i++) {
+  const t = 2 * Math.PI * i / 220 + Math.PI, x = 16 * Math.pow(Math.sin(t), 3), y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  const u = x / 16 * 1.14, v = -1 + (y + 17) / 29 * 2.25;
+  HEART_OUTLINE.push([Math.floor(Math.floor(WH_CX + u * (WH_S + 1)) / 2) * 2, Math.floor(Math.floor(WH_CY - (v - HEART_YOFF) * (WH_S + 1)) / 2) * 2]);
+}
+const LOVE_WORDS = [
+  'Seni seviyorum', 'I love you', 'Te amo', "Je t'aime", 'Ich liebe dich', 'Ti amo', 'Te quiero', 'Ik hou van je',
+  'Jag älskar dig', 'Kocham cię', 'Te iubesc', 'Szeretlek', 'Mahal kita', "Σ' αγαπώ", 'Я тебя люблю', 'Eu te amo',
+  'Rakastan sinua', 'Volim te', 'Aishiteru', 'Saranghae', 'Wo ai ni', 'Jeg elsker deg', 'Miluji tě', 'Aşkım', 'Canım',
+  'Kalbim', 'Mon amour', 'Amor mio', 'Liebling', 'Nakupenda', 'Të dua', "T'estimo", 'Mīlu tevi', 'Armastan sind',
+  'Anh yêu em', 'Ég elska þig', 'Aku cinta kamu', 'Я тебе кохаю', 'Обичам те', 'Ľúbim ťa', 'Aš tave myliu',
+  'Ek is lief vir jou', 'Dooset daram', 'Uhibbuki', 'Jeg elsker dig', 'Sevgilim',
+];
+let K = 1, love = null;
+function buildLove() {
+  const SS = S * K, w = FR_IN.w * SS, h = FR_IN.h * SS, ox = FR_IN.x * SS, oy = FR_IN.y * SS;
+  const lc = mk(w, h), g = lc.getContext('2d');
+  const X = u => (WH_CX + u * WH_S) * SS - ox, Y = v => (WH_CY - (v - HEART_YOFF) * WH_S) * SS - oy;
+  const path = () => { g.beginPath(); HPTS.forEach(([u, v], i) => i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v))); g.closePath(); };
+  const inH = (x, y) => heartInside(((ox + x) / SS - WH_CX) / WH_S, -((oy + y) / SS - WH_CY) / WH_S + HEART_YOFF);
+  const ys = HPTS.map(p => Y(p[1])), top = Math.min(...ys), bot = Math.max(...ys);
+  const gr = g.createLinearGradient(0, top, 0, bot);
+  gr.addColorStop(0, 'rgb(218,36,74)'); gr.addColorStop(1, 'rgb(110,6,40)');
+  path(); g.fillStyle = gr; g.fill();
+  g.save(); path(); g.clip();
+  const rg = g.createRadialGradient(X(-0.45), Y(0.65), 0, X(-0.45), Y(0.65), 40 * SS);
+  rg.addColorStop(0, 'rgba(255,170,190,.30)'); rg.addColorStop(1, 'rgba(255,170,190,0)');
+  g.fillStyle = rg; g.fillRect(0, 0, w, h);
+  path(); g.strokeStyle = 'rgba(255,120,152,.55)'; g.lineWidth = 16 * K; g.stroke();
+  g.restore();
+  path(); g.strokeStyle = 'rgb(255,214,120)'; g.lineWidth = 4 * K; g.lineJoin = 'round'; g.stroke();
+  // yazi: her satirda TAM kelimeler
+  let ymin = h, ymax = 0;
+  for (let y = 0; y < h; y += 2) { for (let x = 0; x < w; x += 8) if (inH(x, y)) { ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); break; } }
+  g.font = 'bold ' + (22 * K) + 'px "DejaVu Sans","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
+  g.textBaseline = 'middle'; g.textAlign = 'left';
+  const lh = 27 * K, margin = 18 * K, hgap = 26 * K, minW = 70 * K, maxGap = 58 * K, step = 2;
+  const runs = (yy) => {
+    const out = []; let start = null;
+    for (let x = 0; x <= w + step; x += step) {
+      const ok = x < w && yy.every(y => inH(x, y));
+      if (ok && start === null) start = x;
+      else if (!ok && start !== null) { const a = start + margin, b = x - margin; if (b - a > 0) out.push([a, b]); start = null; }
+    }
+    return out;
+  };
+  const rr = mulberry(11), shuffle = arr => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rr() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+  const wid = new Map(LOVE_WORDS.map(t => [t, g.measureText(t).width]));
+  let avail = shuffle(LOVE_WORDS.slice()); const colors = ['rgb(255,246,238)', 'rgb(255,212,226)', 'rgb(255,232,170)']; let ci = 0;
+  for (let y = ymin + 10 * K; y + lh <= ymax - 6 * K; y += lh) {
+    const band = [y + 3 * K, y + lh / 2, y + lh - 4 * K];
+    for (const [a, b] of runs(band)) {
+      const width = b - a; if (width < minW) continue;
+      if (avail.length < 10) avail = avail.concat(shuffle(LOVE_WORDS.filter(t => !avail.includes(t))));
+      const chosen = []; let used = 0;
+      for (const t of avail.slice()) {
+        const need = wid.get(t) + (chosen.length ? hgap : 0);
+        if (used + need <= width) { chosen.push(t); used += need; avail.splice(avail.indexOf(t), 1); }
+      }
+      if (!chosen.length) continue;
+      const n = chosen.length, tot = chosen.reduce((s, t) => s + wid.get(t), 0);
+      const gap = n > 1 ? Math.min((width - tot) / (n - 1), maxGap) : 0;
+      let x = a + (width - tot - gap * (n - 1)) / 2;
+      chosen.forEach((t, k) => {
+        g.fillStyle = 'rgb(86,0,30)'; g.fillText(t, x + 2 * K, y + lh / 2 + 2 * K);
+        g.fillStyle = colors[ci++ % 3]; g.fillText(t, x, y + lh / 2);
+        x += wid.get(t);
+        if (k < n - 1) { M(g, x + gap / 2 - 5 * K, y + lh / 2 - 5 * K, [255, 150, 178], 2 * K); x += gap; }
+      });
+    }
+  }
+  return lc;
+}
+function sceneHeart(t) {
+  for (const q of HEART_CELLS) { if (q.edge) continue; const k = clamp01((t - q.delay) / 0.5); if (k > 0) R(c, shade(q.base, 0.30 * k), q.x, q.y, HC, HC); }
+  if (t > 0.6) {
+    const shown = Math.floor(HEART_OUTLINE.length * clamp01((t - 0.6) / 1.3));
+    for (let n = 0; n < shown; n++) { const b = 0.45 + 0.55 * Math.pow(Math.max(0, Math.sin(t * 4 - n * 0.35)), 2); R(ov, shade([255, 130, 170], b), HEART_OUTLINE[n][0], HEART_OUTLINE[n][1], 2, 2); }
+  }
+  [[68, 25], [167, 25], [68, 125], [167, 125]].forEach(([sx, sy], n) => {
+    if (t > 2.0) { const b = (Math.sin(t * 2.2 + n * 1.3) + 1) / 2; M(ov, sx, sy, shade([255, 110, 150], 0.45 + 0.55 * b), 1); }
+  });
+}
+
+// ---------------------------------------------------------------- SAHNE 2: zarf -> gul
+function drawBloom(g, cx, cy, r, rot) {
+  const PET = [[105, 8, 38], [165, 14, 52], [215, 28, 66], [250, 80, 105]], Rr = Math.floor(r * 1.2) + 2;
+  for (let py = -Rr; py <= Rr; py += 2) for (let px = -Rr; px <= Rr; px += 2) {
+    const d = Math.hypot(px, py); if (d > r * 1.2) continue;
+    const a = Math.atan2(py, px), edge = r * (1 + 0.10 * Math.sin(5 * a + rot) + 0.05 * Math.sin(8 * a - rot));
+    if (d > edge) continue;
+    const dn = d / edge, s = fmod(dn * 2.4 + a / (2 * Math.PI) * 3, 1.0); let col = PET[Math.floor(s * 4)];
+    if (dn < 0.14) col = PET[0]; else if (px + py < -r * 0.45 && dn > 0.3) col = shade(col, 1.12);
+    if (dn > 0.9) col = [85, 4, 28];
+    R(g, col, cx + px, cy + py, 2, 2);
+  }
+}
+function drawLeaf(g, x, y, ang, length, width) {
+  const ca = Math.cos(ang), sa = Math.sin(ang), Rr = Math.floor(length) + 2;
+  for (let py = -Rr; py <= Rr; py += 2) for (let px = -Rr; px <= Rr; px += 2) {
+    const lx = px * ca + py * sa, ly = -px * sa + py * ca;
+    if (lx >= 0 && lx <= length) {
+      const w = width * Math.pow(Math.sin(Math.PI * lx / length), 0.8);
+      if (Math.abs(ly) <= w) {
+        let col; if (Math.abs(ly) < 1.5) col = [130, 215, 120]; else if (Math.abs(ly) > w - 1.8) col = [25, 95, 45]; else col = ly < 0 ? [45, 160, 75] : [32, 125, 58];
+        R(g, col, x + px, y + py, 2, 2);
+      }
+    }
+  }
+}
+function makeRose() {
+  const srf = mk(W, H), g = srf.getContext('2d', { willReadFrequently: true });
+  const sx = y => 120 + Math.trunc(4 * Math.sin((y - 78) * 0.05));
+  for (let y = 78; y < 132; y += 2) { const x = sx(y); R(g, [30, 110, 50], x - 2, y, 4, 2); R(g, [70, 175, 85], x - 2, y, 1, 2); R(g, [20, 80, 38], x + 1, y, 1, 2); }
+  drawLeaf(g, sx(112), 112, -145 * Math.PI / 180, 22, 6); drawLeaf(g, sx(98), 98, -35 * Math.PI / 180, 21, 5.5);
+  for (const dx of [-8, 8]) E(g, [35, 135, 60], 120 + dx - 4, 71, 8, 9);
+  for (let k = 0; k <= 20; k++) {
+    const tt = k / 20, bx = Math.floor(Math.trunc(lerp(sx(118), 150, tt)) / 2) * 2, by = Math.floor(Math.trunc(lerp(118, 96, tt) - 6 * Math.sin(tt * Math.PI)) / 2) * 2;
+    R(g, k % 2 ? [30, 110, 50] : [45, 140, 65], bx, by, 3, 2);
+  }
+  E(g, [35, 135, 60], 146, 92, 12, 8); drawBloom(g, 152, 86, 8, 0.7); drawBloom(g, 120, 56, 21, 0);
+  return crisp(srf);
+}
+function makeEnvelope() {
+  const srf = mk(W, H), g = srf.getContext('2d', { willReadFrequently: true });
+  const x0 = 78, y0 = 50, w = 84, h = 56, cx = x0 + w / 2, cy = y0 + h / 2, dark = [170, 100, 50];
+  R(g, [240, 200, 135], x0, y0, w, h);
+  P(g, [222, 170, 105], [[x0, y0 + h], [cx, cy], [x0 + w, y0 + h]]);
+  g.beginPath(); g.moveTo(x0, y0 + h - 1); g.lineTo(cx, cy); g.lineTo(x0 + w, y0 + h - 1); g.strokeStyle = rgb(dark); g.lineWidth = 2; g.stroke();
+  P(g, [255, 228, 170], [[x0, y0], [x0 + w, y0], [cx, cy]]); P(g, dark, [[x0, y0], [x0 + w, y0], [cx, cy]], 2);
+  for (let k = 0, x = x0; x < x0 + w; x += 6, k++) { const col = k % 2 === 0 ? [225, 50, 70] : [60, 110, 230]; R(g, col, x, y0, Math.min(6, x0 + w - x), 3); R(g, col, x, y0 + h - 3, Math.min(6, x0 + w - x), 3); }
+  for (let k = 0, y = y0; y < y0 + h; y += 6, k++) { const col = k % 2 === 0 ? [225, 50, 70] : [60, 110, 230]; R(g, col, x0, y, 3, Math.min(6, y0 + h - y)); R(g, col, x0 + w - 3, y, 3, Math.min(6, y0 + h - y)); }
+  g.strokeStyle = rgb([150, 90, 45]); g.lineWidth = 1; g.strokeRect(x0 + 3.5, y0 + 3.5, w - 7, h - 7);
+  R(g, [255, 248, 235], x0 + w - 24, y0 + 7, 15, 13); g.strokeStyle = rgb([190, 55, 80]); g.strokeRect(x0 + w - 23.5, y0 + 7.5, 14, 12);
+  M(g, x0 + w - 24 + 5, y0 + 7 + 4, [220, 50, 80], 1);
+  R(g, [170, 105, 55], x0 + 10, y0 + h - 17, 30, 1); R(g, [170, 105, 55], x0 + 10, y0 + h - 13, 38, 1);
+  M(g, x0 + 9, cy + 4, [255, 120, 160], 2); M(g, x0 + w - 19, cy + 4, [255, 120, 160], 2);
+  PC(g, [150, 20, 40], cx, cy, 13); PC(g, [215, 35, 60], cx, cy, 11); PC(g, [255, 200, 90], cx, cy, 13, 2); M(g, cx - 7, cy - 7, [255, 235, 190], 3);
+  return crisp(srf);
+}
+function drawRisingHeart(t) {
+  if (t < 2.2 || t > 3.6) return;
+  const p = clamp01((t - 2.2) / 0.9), e = easeOutCubic(p); let fd = 1.0; if (t > 3.0) fd = 1.0 - clamp01((t - 3.0) / 0.6);
+  if (fd <= 0.02) return;
+  const cy = Math.trunc(lerp(82, 48, e)), sc = p < 0.55 ? 2 : 3;
+  let col = lerpCol([255, 90, 130], [255, 225, 150], clamp01((p - 0.5) / 0.5)); col = shade(col, 0.45 + 0.55 * fd);
+  M(ov, 120 - Math.trunc(5 * sc / 2), cy - Math.trunc(5 * sc / 2), col, sc);
+  [[-10, 6], [9, 3]].forEach(([ox, oy], i) => { if (p > 0.25 + i * 0.12 && fd > 0.3) M(ov, 120 + ox - 2, cy + oy - 2, shade([255, 150, 180], fd), 1); });
+  if (t < 3.0) sparkle(129, cy + 5, 1 + Math.floor((Math.sin(t * 7) + 1) / 2 * 2));
+}
+const MORPH = (() => {
+  const rr = mulberry(3), A = sampleCells(makeEnvelope()), B = sampleCells(makeRose());
+  const sh = arr => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rr() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } };
+  sh(A); sh(B);
+  const n = Math.max(A.length, B.length), items = [];
+  for (let i = 0; i < n; i++) { const a = A[i % A.length], b = B[i % B.length]; items.push({ sx: 55 + rr() * 130, sy: 15 + rr() * 120, ax: a[0], ay: a[1], ac: a[2], bx: b[0], by: b[1], bc: b[2], d1: rr() * 1.1, d2: 3.6 + rr() * 0.8, h: rr() }); }
+  return items;
+})();
+const petals = []; let ptTimer = 0;
+function sceneRose(t, dt) {
+  if (t > 5.7) drawGlow(120, 62, 46, [255, 60, 100], clamp01((t - 5.7) / 1.5) * (0.75 + 0.25 * Math.sin(t * 2)));
+  for (const it of MORPH) {
+    const p1 = clamp01((t - it.d1) / 0.9); let x, y, col;
+    if (p1 < 1.0) {
+      const e1 = easeOutCubic(p1), wob = 1.0 - p1;
+      x = lerp(it.sx, it.ax, e1) + Math.sin(t * 6 + it.h * 20) * wob * 6; y = lerp(it.sy, it.ay, e1) + Math.cos(t * 5 + it.h * 20) * wob * 6;
+      col = lerpCol(hue(it.h + t * 0.3), it.ac, e1);
+    } else { x = it.ax; y = it.ay; col = it.ac; }
+    if (t >= it.d2) {
+      const p2 = clamp01((t - it.d2) / 1.3);
+      if (p2 < 1.0) {
+        const e2 = easeInOut(p2), sw = Math.sin(p2 * Math.PI) * 10;
+        x = lerp(it.ax, it.bx, e2) + Math.sin(it.h * 30 + p2 * 8) * sw; y = lerp(it.ay, it.by, e2) + Math.cos(it.h * 30 + p2 * 8) * sw; col = lerpCol(it.ac, it.bc, e2);
+      } else { x = it.bx; y = it.by; col = it.bc; }
+      if (t > 5.4 && it.by < 76) x += Math.sin(t * 1.6) * 1.3;
+    } else if (t > 2.0 && t < 3.4) {
+      const d = Math.abs(it.ax + it.ay - ((t - 2.0) * 90 - 20)); if (d < 8) col = lerpCol(col, [255, 255, 255], 0.7 * (1 - d / 8));
+    }
+    R(c, col, Math.trunc(x), Math.trunc(y), 2, 2);
+  }
+  drawRisingHeart(t);
+  if (t > 5.8) [[-9, 5], [6, 11], [-3, 20], [11, 27], [-12, 16]].forEach(([dx, dy], i) => {
+    const b = 0.55 + 0.45 * Math.sin(t * 3 + i * 1.7);
+    R(ov, [200, 235, 255], 120 + dx, 56 + dy, 1, 2); R(ov, shade([255, 255, 255], 0.6 + 0.4 * b), 120 + dx, 56 + dy, 1, 1);
+  });
+  if (t > 5.9) {
+    ptTimer += dt;
+    if (ptTimer > 0.6) { ptTimer = 0; petals.push([120 + rand(-20, 20), 56 + rand(0, 16), rand(10, 18), rand(0, 6.28), 0]); }
+    for (let sp = 0; sp < 5; sp++) { const a = t * 2.5 + sp * 1.7; if (Math.sin(a * 1.3) > 0.9) sparkle(120 + Math.cos(a) * 34, 60 + Math.sin(a * 1.4) * 30, 2); }
+  }
+  for (let i = petals.length - 1; i >= 0; i--) {
+    const p = petals[i]; p[1] += p[2] * dt; p[4] += dt;
+    if (p[1] > 128) { petals.splice(i, 1); continue; }
+    const x = p[0] + Math.sin(p[4] * 2.2 + p[3]) * 8; R(c, [215, 28, 66], x, p[1], 3, 2); R(c, [250, 90, 110], x, p[1], 1, 1);
+  }
+}
+
+// ---------------------------------------------------------------- SAHNE 3: kalpli kolye
+const PD_CX = 120, PD_CY = 101, PD_S = 22;
+const NECK_SPARKS = [[108, 89, 0.0], [133, 86, 2.1], [104, 113, 4.0], [138, 109, 1.0], [120, 126, 3.2], [82, 40, 5.0], [158, 40, 2.6]];
+function erode(set) { const out = new Set(); for (const k of set) if (set.has(k + 512) && set.has(k - 512) && set.has(k + 1) && set.has(k - 1)) out.add(k); return out; }
+const neck = (() => {
+  const srf = mk(W, H), g = srf.getContext('2d');
+  const SIL1 = [186, 198, 220], SIL2 = [240, 245, 255];
+  const arm = (ax, ay, bx, by) => {
+    const n = 30;
+    for (let k = 0; k <= n; k++) {
+      const tt = k / n, xi = Math.trunc(lerp(ax, bx, tt)), yi = Math.trunc(lerp(ay, by, tt) + 9 * Math.sin(Math.PI * tt));
+      if (k % 6 === 3) { R(g, [222, 188, 205], xi - 1, yi - 1, 3, 3); R(g, [255, 244, 248], xi - 1, yi - 1, 2, 2); R(g, [255, 255, 255], xi - 1, yi - 1, 1, 1); }
+      else if (k % 2 === 0) { R(g, GOLD2, xi - 1, yi, 3, 2); R(g, GOLD1, xi - 1, yi, 3, 1); }
+      else { R(g, SIL1, xi, yi - 1, 2, 3); R(g, SIL2, xi, yi - 1, 1, 3); }
+    }
+  };
+  arm(64, 21, 120, 76); arm(176, 21, 120, 76);
+  PC(g, GOLD2, 120, 82, 5, 2); PC(g, GOLD1, 120, 82, 4, 1); R(g, GOLD2, 118, 86, 5, 3); R(g, GOLD1, 118, 86, 5, 1);
+  const cells = hcells(PD_CX, PD_CY, PD_S, 1).map(q => [q[0], q[1]]);
+  const L0 = new Set(cells.map(q => key(q[0], q[1]))), L1 = erode(L0), L2 = erode(L1), L3 = erode(L2), L4 = erode(L3), L5 = erode(L4), ccy = PD_CY - 1;
+  const table = new Set([...L5].filter(k => { const px = Math.floor(k / 512), py = k % 512; return heartInside((px + 0.5 - PD_CX) / (PD_S * 0.5), -(py + 0.5 - ccy) / (PD_S * 0.5) + HEART_YOFF); }));
+  const tedge = new Set([...table].filter(k => !erode(table).has(k)));
+  const tinner = erode(table);
+  for (const [px, py] of cells) {
+    const k = key(px, py), dx = px + 0.5 - PD_CX, dy = py + 0.5 - ccy; let col;
+    if (!L2.has(k)) { col = fmod(px + py, 4) < 2 ? GOLD1 : GOLD2; col = shade(col, dx + dy < 0 ? 1.1 : 0.86); }
+    else if (!L4.has(k)) col = (Math.floor(px / 2) + Math.floor(py / 2)) % 2 === 0 ? [255, 255, 255] : [178, 218, 255];
+    else if (!L5.has(k)) col = GOLD2;
+    else {
+      const v = -(py + 0.5 - PD_CY) / PD_S + HEART_YOFF;
+      let base = lerpCol([255, 78, 108], [118, 6, 34], clamp01((1.15 - v) / 2.2));
+      const a = Math.atan2(-dy, dx), s = (a + Math.PI) / (2 * Math.PI) * 10, kk = Math.floor(s) % 10, frac = s - Math.floor(s);
+      let light = (0.72 + 0.45 * Math.max(0, Math.cos(a - 2.3))) * (kk % 2 === 0 ? 1.08 : 0.92);
+      if (table.has(k)) { base = lerpCol(base, [255, 150, 172], 0.28); light = 1.2 + 0.25 * Math.max(0, Math.cos(a - 2.3)); if (frac < 0.07) light *= 1.12; }
+      else if (frac < 0.07) light *= 0.78;
+      if (tedge.has(k)) light = 0.62;
+      col = shade(base, light);
+    }
+    R(g, col, px, py, 1, 1);
+  }
+  R(g, [255, 255, 255], 107, 89, 3, 2); R(g, [255, 255, 255], 111, 88, 1, 1); R(g, [255, 205, 218], 108, 91, 1, 1); R(g, [255, 236, 242], 127, 91, 2, 1);
+  return srf;
+})();
+function sceneNecklace(t) {
+  drawGlow(PD_CX, PD_CY, 56, [255, 70, 110], 0.8 + 0.2 * Math.sin(t * 2.0));
+  ov.drawImage(neck, 0, 0);
+  for (const [sx, sy, ph] of NECK_SPARKS) { const b = Math.sin(t * 2.4 + ph); if (b > 0.55) sparkle(sx, sy, 1 + Math.floor((b - 0.55) / 0.45 * 2)); }
+}
+const SCENES = [sceneHeart, sceneRose, sceneNecklace];
+
+// ---------------------------------------------------------------- mantik
+function insideBox(p) { return heartInside((p[0] - BX) / BS, -(p[1] - BY) / BS + HEART_YOFF); }
+function pieceAt(p) {
+  if (mode !== 'open' || modeT < 1.4) return null;
+  const x = Math.floor(p[0]), y = Math.floor(p[1]);
+  if (x < 0 || y < 0 || x >= W || y >= H) return null;
+  for (const i of [2, 1, 0]) if (pieceMask[i][y * W + x]) return i;
+  return null;
+}
+function startTrans(to) { if (!trans) trans = { to, phase: 'out', t: 0 }; }
+function applyTrans(to) {
+  particles.length = 0; petals.length = 0; ptTimer = 0;
+  if (to === null) { mode = 'open'; modeT = 3.0; sceneId = null; }
+  else { mode = 'scene'; sceneId = to; sceneT = 0; opened.add(to); }
+  syncUI();
+}
+function drawBoxScreen() {
+  drawGlow(BX, BY + 4, 80, [255, 70, 120], 0.9);
+  const f = mode === 'box' ? 1.0 : Math.cos(easeInOut(clamp01(modeT / 1.4)) * Math.PI * 0.46);
+  drawBoxBack();
+  if (mode === 'open') {
+    const hov = pieceAt(mp), labelsOn = modeT >= 1.25;
+    for (let i = 0; i < 3; i++) {
+      c.drawImage(hov === i ? pieceHover[i] : (opened.has(i) ? pieceDone[i] : pieceSurf[i]), 0, 0);
+      if (labelsOn) drawSeal(ov, LABEL_POS[i][0], LABEL_POS[i][1], i + 1, PIECE_COL[i], hov === i, opened.has(i));
+    }
+  }
+  drawLids(f);
+  if (f > 0.8) drawBow();
+}
+function frame(dt) {
+  T += dt; modeT += dt;
+  c.fillStyle = '#000'; c.fillRect(0, 0, W, H); ov.clearRect(0, 0, W, H);
+  if (trans) {
+    trans.t += dt;
+    if (trans.phase === 'out') { fade = clamp01(trans.t / 0.3); if (trans.t >= 0.3) { applyTrans(trans.to); trans.phase = 'in'; trans.t = 0; } }
+    else { fade = 1 - clamp01(trans.t / 0.3); if (trans.t >= 0.3) { trans = null; fade = 0; } }
+  }
+  drawBackground(T, dt);
+  if (mode === 'scene') {
+    sceneT += dt;
+    const r = drawFrameBg(sceneT);
+    if (r.h > 8) {
+      const x1 = Math.max(FR_IN.x, r.x + 4), y1 = Math.max(FR_IN.y, r.y + 4), x2 = Math.min(FR_IN.x + FR_IN.w, r.x + r.w - 4), y2 = Math.min(FR_IN.y + FR_IN.h, r.y + r.h - 4);
+      for (const g of [c, ov]) { g.save(); g.beginPath(); g.rect(x1, y1, Math.max(0, x2 - x1), Math.max(0, y2 - y1)); g.clip(); }
+      SCENES[sceneId](sceneT, dt);
+      c.restore(); ov.restore();
+    }
+    drawFrameBorder(r); drawPedestal(PIECE_COL[sceneId]);
+  } else drawBoxScreen();
+  updateParticles(dt);
+}
+
+// ---------------------------------------------------------------- ASCII onizleme
+const GLYPHS = [null,
+  ['......', '......', '......', '......', '......', '..##..', '..##..', '......'],
+  ['......', '......', '..##..', '..##..', '......', '..##..', '..##..', '......'],
+  ['......', '......', '......', '#####.', '#####.', '......', '......', '......'],
+  ['......', '......', '#####.', '#####.', '......', '#####.', '#####.', '......'],
+  ['......', '..##..', '..##..', '######', '######', '..##..', '..##..', '......'],
+  ['......', '.####.', '##..##', '##..##', '##..##', '##..##', '.####.', '......'],
+  ['......', '##.##.', '##.##.', '.##.##', '.##.##', '##.##.', '##.##.', '......'],
+  ['......', '.####.', '######', '######', '######', '######', '.####.', '......']];
+const GLY = GLYPHS.map(rows => { if (!rows) return null; const o = []; rows.forEach((r, y) => { for (let x = 0; x < 6; x++) if (r[x] === '#') o.push(y * VPX + x); }); return o; });
+function renderAscii() {
+  sm.drawImage(cv, 0, 0, COLS, ROWS);
+  const d = sm.getImageData(0, 0, COLS, ROWS).data;
+  buf32.fill(0xFF000000);
+  for (let r = SY0; r < SY1; r++) {
+    const rowOff = r * CHEI * VPX;
+    for (let cc = SX0; cc < SX1; cc++) {
+      const i = (r * COLS + cc) * 4, Rr = d[i], G = d[i + 1], B = d[i + 2];
+      if (!(Rr | G | B)) continue;
+      const m = Math.max(Rr, G, B); if (m < 26) continue;
+      const idx = Math.min(8, ((m / 255 * 8.99) | 0) + 1), k = (140 + 115 * m / 255) / m;
+      const col = (0xFF000000 | ((((Math.min(255, (B * k) | 0) >> 4) << 4) | 8) << 16) | ((((Math.min(255, (G * k) | 0) >> 4) << 4) | 8) << 8) | (((Math.min(255, (Rr * k) | 0) >> 4) << 4) | 8)) >>> 0;
+      const gl = GLY[idx], base = rowOff + (cc - SX0) * CWID;
+      for (let q = 0; q < gl.length; q++) buf32[base + gl[q]] = col;
+    }
+  }
+  actx.putImageData(img, 0, 0);
+}
+function present() {
+  renderAscii();
+  const dw = VPX * K, dh = H * S * K;
+  dctx.imageSmoothingEnabled = false;
+  dctx.drawImage(ascc, 0, 0, dw, dh);
+  dctx.drawImage(ovc, VX0, 0, VW, H, 0, 0, dw, dh);
+  if (mode === 'scene' && sceneId === 0) {
+    const a = clamp01((sceneT - 1.1) / 1.0);
+    if (a > 0) { if (!love) love = buildLove(); dctx.globalAlpha = a; dctx.drawImage(love, (FR_IN.x - VX0) * S * K, FR_IN.y * S * K); dctx.globalAlpha = 1; }
+  }
+  if (fade > 0) { dctx.fillStyle = 'rgba(0,0,0,' + fade + ')'; dctx.fillRect(0, 0, dw, dh); }
+}
+
+// ---------------------------------------------------------------- girdi / arayuz
+function syncUI() {
+  backEl.style.display = mode === 'scene' ? 'inline-block' : 'none';
+  hintEl.style.display = mode === 'scene' ? 'none' : 'inline';
+  hintEl.textContent = mode === 'box' ? 'Kalp kutuya dokun ♥' : 'Bir kutuya dokun';
+}
+function toLogical(e) {
+  const r = disp.getBoundingClientRect();
+  return [Math.floor(VX0 + (e.clientX - r.left) / r.width * VW), Math.floor((e.clientY - r.top) / r.height * H)];
+}
+function goBack() { if (mode === 'scene' && !trans) startTrans(null); }
+disp.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') mp = toLogical(e); });
+disp.addEventListener('pointerleave', () => { mp = [-99, -99]; });
+disp.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (e.pointerType === 'mouse' && e.button !== 0) { if (e.button === 2) goBack(); return; }
+  if (trans || mode === 'scene') return;
+  mp = toLogical(e);
+  if (mode === 'box') { if (insideBox(mp)) { mode = 'open'; modeT = 0; syncUI(); } }
+  else if (mode === 'open') {
+    const i = pieceAt(mp);
+    if (i !== null) { burst(mp[0], mp[1], 30, 60, 10, [PIECE_COL[i], RIBBON, [255, 255, 255]]); startTrans(i); }
+  }
+});
+disp.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') mp = [-99, -99]; });
+disp.addEventListener('contextmenu', e => { e.preventDefault(); goBack(); });
+backEl.addEventListener('click', goBack);
+window.addEventListener('keydown', e => { if (e.key === 'Escape') goBack(); });
+
+function fit() {
+  const want = disp.clientWidth * (window.devicePixelRatio || 1), nk = want > 760 ? 2 : 1;
+  if (nk !== K || disp.width !== VPX * nk) { K = nk; disp.width = VPX * K; disp.height = H * S * K; love = null; }
+}
+window.addEventListener('resize', fit);
+window.addEventListener('orientationchange', fit);
+
+fit(); syncUI();
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  frame(dt); present();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// test/ekran goruntusu icin kucuk kanca
+window.__pkk = { get mode() { return mode; }, get sceneId() { return sceneId; }, startTrans, setMode: (m) => { mode = m; modeT = 0; syncUI(); }, insideBox, pieceAt };
+})();
+</script>
+</body>
+</html>
